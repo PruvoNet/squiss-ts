@@ -195,6 +195,19 @@ describe('stop', () => {
     settled.should.be.calledOnceWith(false);
   });
 
+  it('soft: leaves no timer and no tracked request behind', async () => {
+    await start({maxInFlight: 2});
+    sqs.allowDeletes();
+    sqs.polls[0].answer(2);
+    await clock.tickAsync(0);
+    const stopping = inst.stop(true, 60000);
+    deleteAll();
+
+    (await stopping).should.eq(true);
+    clock.countTimers().should.eq(0);
+    inst.should.have.nested.property('_activeRequests.size', 0);
+  });
+
   it('soft: still sends the queued deletes when the timeout passes', async () => {
     await start({maxInFlight: 2});
     sqs.allowDeletes();
