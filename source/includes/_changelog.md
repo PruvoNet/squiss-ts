@@ -5,6 +5,72 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 ## Development
 - nothing yet
 
+## v6.0.0
+
+[diff](https://github.com/PruvoNet/squiss-ts/compare/v5.7.0...v6.0.0)
+
+### Breaking changes
+
+- `stop(true)` now waits for the open request for new messages, and for the messages it brings (#226)
+- The `timeout` of `stop` now also covers that request, and the deletes and releases that are already sent (#226)
+
+### Fixed
+
+- `stop` could return before a delete batch or a release that was already sent had finished (#226)
+- Squiss could stay idle when `start()` was called right after `stop()` (#226)
+- A message was counted twice in `inFlight` when a failed delete or release was tried again (#226)
+
+### Migrating from v5
+
+- `stop(true)` can take up to [receiveWaitTimeSecs](#receivewaittimesecs) longer (20 seconds by default), 
+or more if the AWS SDK retries the request. Make sure that your shutdown time limit allows for it. 
+To limit the wait, pass a `timeout` or lower `receiveWaitTimeSecs`. The `timeout` does not limit the final deletes.
+- `stop(true, timeout)` can now return `false` when only the request for new messages was still open. Do not treat it as an error on an idle queue.
+- `stop(false, timeout)` and `stop(true, timeout)` can now return `false` when a delete or release had no answer yet.
+
+## v5.7.0
+
+[diff](https://github.com/PruvoNet/squiss-ts/compare/v5.6.0...v5.7.0)
+
+### Changed
+
+- Dropped support for node 18 (#212)
+- Bumped AWS dependencies (#212)
+- Published to npm with trusted publishing (#212)
+
+## v5.6.0
+
+[diff](https://github.com/PruvoNet/squiss-ts/compare/v5.5.1...v5.6.0)
+
+### Added
+
+- Support for node 24 (#203)
+
+### Changed
+
+- Bumped dependencies (#203)
+- Fixed maintainability issues (#204)
+
+## v5.5.1
+
+[diff](https://github.com/PruvoNet/squiss-ts/compare/v5.5.0...v5.5.1)
+
+### Changed
+
+- Bumped dependencies (#189)
+
+## v5.5.0
+
+[diff](https://github.com/PruvoNet/squiss-ts/compare/v5.4.0...v5.5.0)
+
+### Added
+
+- Support for node 22 (#176)
+
+### Removed
+
+- Support for node 21 (#176)
+
 ## v5.4.0
 
 [diff](https://github.com/PruvoNet/squiss-ts/compare/v5.3.0...v5.4.0)

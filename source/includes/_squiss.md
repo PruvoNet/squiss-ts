@@ -496,11 +496,38 @@ squiss.stop()
   });
 ```
 
-Hold on to your hats, this one stops the polling, aborting any in-progress request for new messages.  
-If called with soft=`true` while there's an active request for new messages, the active request will not be 
-aborted and the message event may still be fired up to [receiveWaitTimeSecs](#squiss-class-constructor-options-polling-options-receivewaittimesecs) afterward.  
-A Promise will be returned and resolved with `true` when the queue is completely drained (all messages were handled), 
-or `false` if a `timeout` value was sent and it passed before the queue was drained.
+```typescript
+// graceful shutdown
+process.once('SIGTERM', async () => {
+  const drained = await squiss.stop(true, 60000);
+  process.exit(drained ? 0 : 1);
+});
+```
+
+Hold on to your hats, this one stops the polling, then waits for the messages in progress and their deletes and releases.
+
+`soft` | Open request for new messages
+---------- | -------
+`false` (default) | Is aborted. SQS can still deliver messages into it: no process gets them, and they stay hidden until their visibility timeout ends.
+`true` | Is left to end. Squiss then waits for the messages it brought. Use it for a graceful shutdown.
+
+A soft stop can take up to [receiveWaitTimeSecs](#receivewaittimesecs) longer, or more if the AWS SDK retries the request.
+To limit it, pass a `timeout` or lower [receiveWaitTimeSecs](#receivewaittimesecs).
+
+`timeout` is the longest time in milliseconds to wait for the open request, the messages in progress, and the deletes and releases that are sent.
+It does not limit the queued deletes that `stop` sends last. Without a `timeout`, there is no limit.
+
+The returned Promise resolves with:
+
+- `true` when all of these have ended. It does not mean that every request succeeded. A failed delete emits 
+[error](#error-lt-error-gt) or [delError](#delerror-lt-message-message-error-batchresulterrorentry-gt). 
+After a failed `message.release()`, `message.isHandled()` is `false`.
+- `false` when the `timeout` passed first. This can mean that only the request for new messages was still open, with no message in progress. 
+A soft stop does not abort that request, so it can still bring messages afterward.
+It can also mean that a delete or release had no answer yet. If the process exits then, SQS can deliver that message again.
+
+`stop` also waits for a failed delete or release that a handler tries again, if the handler does so at once. 
+Pass a `timeout` in that case: if the request always fails, `stop` does not end without one.
 
 ### Message Methods
 
