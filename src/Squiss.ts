@@ -257,7 +257,6 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
 
     public releaseMessage(msg: Message): Promise<void> {
         const request = this.changeMessageVisibility(msg, 0);
-        // Before handledMessage(): it can emit 'drained', and stop() must find the request then.
         this._trackRequest(request);
         this.handledMessage(msg);
         // A new promise, so a failure that the caller does not handle is still reported.
@@ -351,15 +350,20 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
         const endsInTime = (work: Promise<unknown>) => Promise.race([work.then(() => true), timedOut]);
         try {
             const idleInTime = await endsInTime(this._waitForIdle(soft ? this._lastPoll : undefined));
-            await this._drainDeleteQueue();
-            // Full delete batches and releases do not go through the delete queue. A handler can add new requests during
-            // the wait, for example when it tries a failed delete or release again, so check again after each wait.
+            const hasRequests = () => this._activeRequests.size > 0 || this._delQueue.size > 0;
+            // Lets the handlers of ended requests run, so that a request they try again is seen.
+            const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+            if (hasRequests()) {
+                await this._drainDeleteQueue();
+                await nextTurn();
+            }
+            // Full delete batches and releases do not go through the delete queue, and a handler can add new requests
+            // during the wait, so check again after each wait. After a start(), new requests belong to the new run.
             let sentInTime = true;
-            while (sentInTime && (this._activeRequests.size || this._delQueue.size)) {
+            while (sentInTime && !this._running && hasRequests()) {
                 sentInTime = await endsInTime(Promise.all(this._activeRequests));
-                if (sentInTime) {
-                    await this._drainDeleteQueue();
-                }
+                await this._drainDeleteQueue();
+                await nextTurn();
             }
             return idleInTime && sentInTime;
         } finally {

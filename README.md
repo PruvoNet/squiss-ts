@@ -94,7 +94,9 @@ Bonus: Squiss will also automatically handle the message attributes formatting a
 - `timeout` is the longest time in milliseconds to wait for the open request, the messages in progress, and the deletes and releases that are sent. `stop` returns `false` when it passes first. It does not limit the queued deletes that `stop` sends last.
 - `false` can mean that only the receive request was still open, with no message in progress. A soft stop does not abort that request, so it can still bring messages after `stop` returns `false`.
 - `false` can also mean that a delete or release had no answer yet. If the process exits then, SQS can deliver that message again.
+- `true` means that every request has ended, not that every request succeeded. Listen to `error` and `delError` for the failures.
 - Without a `timeout`, `stop` waits until every message is handled and the deletes and releases that are sent, also during the wait, have ended.
+- `stop` also waits for a failed delete or release that a handler tries again, if the handler does so at once. It does not wait for a later try, for example after a delay.
 - Pass a `timeout` when a handler tries failed requests again: if the request always fails, `stop` does not end without one.
 
 ```typescript

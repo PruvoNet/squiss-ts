@@ -102,6 +102,10 @@ const createSquiss = (queue: FakeQueue, opts: Partial<ISquissOptions> = {}) => n
   ...opts,
 });
 
+const callThrough = async (layers: number, request: () => Promise<void>): Promise<void> => {
+  await (layers ? callThrough(layers - 1, request) : request());
+};
+
 describe('lifecycle', () => {
   let clock: sinon.SinonFakeTimers;
   beforeEach(() => {
@@ -173,7 +177,7 @@ describe('lifecycle', () => {
           if (action === 0) {
             msg.keep();
           } else {
-            await (action === 1 ? msg.release() : msg.del());
+            await callThrough(random(4), () => action === 1 ? msg.release() : msg.del());
           }
         }
         finished.add(msg);
