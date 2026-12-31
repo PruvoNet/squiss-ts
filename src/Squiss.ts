@@ -49,6 +49,8 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
     private _running = false;
     private _paused = true;
     private _inFlight = 0;
+    // Messages that are no longer counted in _inFlight.
+    private _handledMessages = new WeakSet<Message>();
     private _queueVisibilityTimeout = 0;
     private _queueMaximumMessageSize = 0;
     private _queueUrl: string;
@@ -229,7 +231,12 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
     }
 
     public handledMessage(msg: Message): void {
-        this._inFlight--;
+        // A failed delete or release can be tried again, but the message is counted only once.
+        const firstTime = !this._handledMessages.has(msg);
+        if (firstTime) {
+            this._handledMessages.add(msg);
+            this._inFlight--;
+        }
         if (this._paused && this._slotsAvailable()) {
             this._paused = false;
             this._startPoller()
@@ -239,7 +246,7 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
         }
         msg.emit('handled');
         this.emit('handled', msg);
-        if (!this._inFlight) {
+        if (firstTime && !this._inFlight) {
             this.emit('drained');
         }
     }
