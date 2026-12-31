@@ -57,7 +57,8 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
     private _activeReq: AbortController | undefined;
     // Settles after the result of the latest receive request is handled.
     private _lastPoll: Promise<void> | undefined;
-    private _activeDeletes = new Set<Promise<void>>();
+    // Delete and release requests that are sent but not finished.
+    private _activeRequests = new Set<Promise<void>>();
 
     constructor(opts?: ISquissOptions  ) {
         super();
@@ -248,13 +249,16 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
     }
 
     public releaseMessage(msg: Message): Promise<void> {
-        this.handledMessage(msg);
-        return this.changeMessageVisibility(msg, 0)
+        const request = this.changeMessageVisibility(msg, 0)
             .then((res) => {
                 msg.emit('released');
                 this.emit('released', msg);
                 return res;
             });
+        // Before handledMessage(): it can emit 'drained', and stop() must find the request then.
+        this._trackRequest(request);
+        this.handledMessage(msg);
+        return request;
     }
 
     public purgeQueue(): Promise<void> {
@@ -319,15 +323,18 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
     }
 
     /**
-     * Stops polling, then waits for the messages in progress and their deletes.
+     * Stops polling, then waits for the messages in progress and their deletes and releases.
      * @param soft - Lets the open receive request end and waits for its messages. Otherwise it is aborted, and SQS can
      * still deliver messages into it: they stay hidden until their visibility timeout ends.
      * @param timeout - The longest time in ms to wait for the receive request and the messages. No limit by default.
-     * @returns false when the timeout passed first.
+     * It does not limit the final deletes and releases.
+     * @returns false when the timeout passed first. An open receive request can then still bring messages.
      */
     public async stop(soft?: boolean, timeout?: number): Promise<boolean> {
         if (!soft && this._activeReq) {
             this._activeReq.abort();
+            // It settles later. A start() before that must be able to poll.
+            this._activeReq = undefined;
         }
         this._running = this._paused = false;
         const idle = this._waitForIdle(soft ? this._lastPoll : undefined);
@@ -350,7 +357,7 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
         }
         await this._deleteXMessages();
         // A full batch leaves the queue before its request ends.
-        await Promise.all(this._activeDeletes);
+        await Promise.all(this._activeRequests);
     }
 
     private async _waitForIdle(openPoll?: Promise<void>): Promise<void> {
@@ -421,12 +428,16 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
             .catch((err: Error) => {
                 this.emit('error', err);
             });
-        this._activeDeletes.add(request);
-        try {
-            await request;
-        } finally {
-            this._activeDeletes.delete(request);
-        }
+        this._trackRequest(request);
+        await request;
+    }
+
+    private _trackRequest(request: Promise<void>): void {
+        // The caller of the request handles its failure. stop() only waits for the end.
+        const tracked = request.catch(() => undefined).then(() => {
+            this._activeRequests.delete(tracked);
+        });
+        this._activeRequests.add(tracked);
     }
 
     private _emitMessages(messages: SQSMessage[]): void {
@@ -471,8 +482,8 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
         this._activeReq = controller;
         this._lastPoll = this.sqs.receiveMessage(params, {
             abortSignal: controller.signal,
-        }).then(this._handleGetBatchResult(queueUrl)).catch((err: SQSServiceException) => {
-            this._activeReq = undefined;
+        }).then(this._handleGetBatchResult(queueUrl, controller)).catch((err: SQSServiceException) => {
+            this._pollEnded(controller);
             if (err.name === 'AbortError') {
                 this.emit('aborted', err);
             } else {
@@ -480,6 +491,13 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
                 this.emit('error', err);
             }
         });
+    }
+
+    private _pollEnded(controller: AbortController): void {
+        // After a hard stop and a start, a newer request can be active.
+        if (this._activeReq === controller) {
+            this._activeReq = undefined;
+        }
     }
 
     private _initTimeoutExtender(): Promise<void> {
@@ -699,10 +717,10 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
             });
     }
 
-    private _handleGetBatchResult(queueUrl: string) {
+    private _handleGetBatchResult(queueUrl: string, controller: AbortController) {
         return (data: ReceiveMessageCommandOutput) => {
             let gotMessages = true;
-            this._activeReq = undefined;
+            this._pollEnded(controller);
             if (data?.Messages) {
                 this.emit('gotMessages', data.Messages.length);
                 this._emitMessages(data.Messages);

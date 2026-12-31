@@ -10,14 +10,20 @@ const POLL_RETRY_MS = 50;
 
 interface IOpenPoll {
   answer: (count: number) => void;
+  fail: (name?: string) => void;
+}
+
+interface IRelease {
+  succeed: () => void;
   fail: () => void;
 }
 
-// The test decides when each receive and delete request ends.
+// The test decides when each receive, delete and release request ends.
 class ManualSQSStub extends SQSStub {
   public polls: IOpenPoll[] = [];
   public deletedIds: string[] = [];
   public deleteRequests = 0;
+  public releases: IRelease[] = [];
   public allowDeletes: () => void = () => undefined;
   private _deletesAllowed = new Promise<void>((resolve) => {
     this.allowDeletes = resolve;
@@ -32,8 +38,14 @@ class ManualSQSStub extends SQSStub {
           });
           resolve(count ? {Messages} : {});
         },
-        fail: () => reject(new Error('poll failed')),
+        fail: (name = 'Error') => reject(Object.assign(new Error('poll failed'), {name})),
       });
+    });
+  }
+
+  public changeMessageVisibility(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.releases.push({succeed: resolve, fail: () => reject(new Error('release failed'))});
     });
   }
 
@@ -64,7 +76,7 @@ describe('stop', () => {
     messages = [];
     inst = new Squiss({
       queueUrl: 'foo',
-      // These tests only receive and delete messages, and the stub has both operations.
+      // These tests only receive, delete and release messages, and the stub has these operations.
       SQS: sqs as any as SQS,
       visibilityTimeoutSecs: 30,
       pollRetryMs: POLL_RETRY_MS,
@@ -183,6 +195,38 @@ describe('stop', () => {
     settled.should.be.calledOnceWith(false);
   });
 
+  it('soft: still sends the queued deletes when the timeout passes', async () => {
+    await start({maxInFlight: 2});
+    sqs.allowDeletes();
+    sqs.polls[0].answer(2);
+    await clock.tickAsync(0);
+    const stopping = inst.stop(true, 50);
+    messages[0].del();
+    await clock.tickAsync(50);
+
+    (await stopping).should.eq(false);
+    sqs.deletedIds.should.deep.eq(['id_0']);
+  });
+
+  [
+    {ending: 'fails', end: (poll: IOpenPoll) => poll.fail('AbortError')},
+    {ending: 'still gets an answer', end: (poll: IOpenPoll) => poll.answer(0)},
+  ].forEach(({ending, end}) => {
+    it(`hard: start() polls again, also when the aborted poll ${ending} later`, async () => {
+      await start();
+      await inst.stop();
+      await inst.start();
+      sqs.polls.length.should.eq(2);
+
+      end(sqs.polls[0]);
+      await clock.tickAsync(0);
+      // The second poll is still open, so a restart must not add a third one.
+      inst.stop(true);
+      await inst.start();
+      sqs.polls.length.should.eq(2);
+    });
+  });
+
   it('hard: does not wait for the open poll', async () => {
     await start();
     (await inst.stop()).should.eq(true);
@@ -203,6 +247,25 @@ describe('stop', () => {
       sqs.allowDeletes();
       should.equal(await stopping, true);
       sqs.deletedIds.length.should.eq(10);
+    });
+
+    it(`${soft ? 'soft' : 'hard'}: waits for the releases that are already sent`, async () => {
+      await start({maxInFlight: 2});
+      sqs.polls[0].answer(2);
+      await clock.tickAsync(0);
+      const stopping = inst.stop(soft);
+      const settled = track(stopping);
+      messages.forEach((msg) => {
+        msg.release();
+      });
+      await clock.tickAsync(0);
+      sqs.releases.length.should.eq(2);
+      sqs.releases[0].fail();
+      await clock.tickAsync(0);
+      settled.should.not.be.called();
+
+      sqs.releases[1].succeed();
+      (await stopping).should.eq(true);
     });
   });
 });
