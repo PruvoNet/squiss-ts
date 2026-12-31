@@ -91,9 +91,10 @@ Bonus: Squiss will also automatically handle the message attributes formatting a
 | `squiss.stop(true)` | Is left to end. Squiss then waits for the messages it brought. Use it for a graceful shutdown. |
 
 - A soft stop can take up to `receiveWaitTimeSecs` (20 seconds by default) longer, or more if the AWS SDK retries the request.
-- `timeout` is the longest time in milliseconds to wait for the open request and the messages in progress. `stop` returns `false` when it passes first. It does not limit the final deletes and releases.
+- `timeout` is the longest time in milliseconds to wait for the open request, the messages in progress, and the deletes and releases that are already sent. `stop` returns `false` when it passes first. It does not limit the queued deletes that `stop` sends last.
 - `false` can mean that only the receive request was still open, with no message in progress. A soft stop does not abort that request, so it can still bring messages after `stop` returns `false`.
-- Without a `timeout`, `stop` waits until every message is handled.
+- `false` can also mean that a delete or release had no answer yet. If the process exits then, SQS can deliver that message again.
+- Without a `timeout`, `stop` waits until every message is handled and every sent request ends.
 
 ```typescript
 process.once('SIGTERM', async () => {
@@ -104,7 +105,7 @@ process.once('SIGTERM', async () => {
 
 ## Upgrading to version 6
 - **Breaking:** `stop(true)` now waits for the open receive request and its messages. Before, it did not wait for the request. Make sure that your shutdown time limit allows for it, or pass a `timeout`.
-- `stop(true, timeout)`: the `timeout` now also covers the open receive request.
+- `stop(true, timeout)`: the `timeout` now also covers the open receive request and the requests that are already sent.
 - `stop()` and `stop(true)` now also wait for delete and release requests that are already sent.
 - `start()` right after `stop()` now polls again. Before, Squiss could stay idle.
 

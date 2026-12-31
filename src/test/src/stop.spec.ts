@@ -208,6 +208,44 @@ describe('stop', () => {
     inst.should.have.nested.property('_activeRequests.size', 0);
   });
 
+  [
+    {request: 'delete batch', send: deleteAll},
+    {request: 'release', send: () => messages.forEach((msg) => {
+      msg.release();
+    })},
+  ].forEach(({request, send}) => {
+    it(`resolves with false when a sent ${request} has no answer before the timeout`, async () => {
+      await start({maxInFlight: 10});
+      sqs.polls[0].answer(10);
+      await clock.tickAsync(0);
+      const stopping = inst.stop(false, 50);
+      const settled = track(stopping);
+      await clock.tickAsync(30);
+      send();
+      // One timeout covers the messages and the requests, so 20 ms are left.
+      await clock.tickAsync(19);
+      settled.should.not.be.called();
+
+      await clock.tickAsync(1);
+      settled.should.be.calledOnceWith(false);
+    });
+  });
+
+  it('waits for the last deletes without a limit, and resolves with true', async () => {
+    await start({maxInFlight: 2});
+    sqs.polls[0].answer(2);
+    await clock.tickAsync(0);
+    const stopping = inst.stop(false, 50);
+    const settled = track(stopping);
+    deleteAll();
+    await clock.tickAsync(100);
+    settled.should.not.be.called();
+
+    sqs.allowDeletes();
+    (await stopping).should.eq(true);
+    sqs.deletedIds.should.deep.eq(['id_0', 'id_1']);
+  });
+
   it('soft: still sends the queued deletes when the timeout passes', async () => {
     await start({maxInFlight: 2});
     sqs.allowDeletes();

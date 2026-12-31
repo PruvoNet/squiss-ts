@@ -326,8 +326,8 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
      * Stops polling, then waits for the messages in progress and their deletes and releases.
      * @param soft - Lets the open receive request end and waits for its messages. Otherwise it is aborted, and SQS can
      * still deliver messages into it: they stay hidden until their visibility timeout ends.
-     * @param timeout - The longest time in ms to wait for the receive request and the messages. No limit by default.
-     * It does not limit the final deletes and releases.
+     * @param timeout - The longest time in ms to wait for the receive request, the messages, and the deletes and
+     * releases that are already sent. No limit by default. It does not limit the queued deletes that stop() sends last.
      * @returns false when the timeout passed first. An open receive request can then still bring messages.
      */
     public async stop(soft?: boolean, timeout?: number): Promise<boolean> {
@@ -337,10 +337,20 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
             this._activeReq = undefined;
         }
         this._running = this._paused = false;
-        const idle = this._waitForIdle(soft ? this._lastPoll : undefined);
-        const result = await this._endsInTime(idle, timeout);
-        await this._drainDeleteQueue();
-        return result;
+        let timer: NodeJS.Timeout | undefined;
+        const timedOut = new Promise<boolean>((resolve) => {
+            timer = timeout ? setTimeout(() => resolve(false), timeout) : undefined;
+        });
+        const endsInTime = (work: Promise<unknown>) => Promise.race([work.then(() => true), timedOut]);
+        try {
+            const idleInTime = await endsInTime(this._waitForIdle(soft ? this._lastPoll : undefined));
+            // Taken before the last deletes are sent, because the timeout does not limit those.
+            const sentInTime = endsInTime(Promise.all(this._activeRequests));
+            await this._drainDeleteQueue();
+            return await sentInTime && idleInTime;
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
     public getS3(): S3 {
@@ -356,8 +366,6 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
             this._delTimer = undefined;
         }
         await this._deleteXMessages();
-        // A full batch leaves the queue before its request ends.
-        await Promise.all(this._activeRequests);
     }
 
     private async _waitForIdle(openPoll?: Promise<void>): Promise<void> {
@@ -368,20 +376,6 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
                 this.once('drained', () => resolve());
             });
         }
-    }
-
-    private async _endsInTime(work: Promise<void>, timeout?: number): Promise<boolean> {
-        if (!timeout) {
-            await work;
-            return true;
-        }
-        let timer: NodeJS.Timeout | undefined;
-        const timedOut = new Promise<boolean>((resolve) => {
-            timer = setTimeout(() => resolve(false), timeout);
-        });
-        const result = await Promise.race([work.then(() => true), timedOut]);
-        clearTimeout(timer);
-        return result;
     }
 
     private _initS3() {
