@@ -55,6 +55,9 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
     private _delQueue = new Map<string, IDeleteQueueItem>();
     private _delTimer: any;
     private _activeReq: AbortController | undefined;
+    // Settles after the result of the latest receive request is handled.
+    private _lastPoll: Promise<void> | undefined;
+    private _activeDeletes = new Set<Promise<void>>();
 
     constructor(opts?: ISquissOptions  ) {
         super();
@@ -315,33 +318,20 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
         return this._startPoller();
     }
 
+    /**
+     * Stops polling, then waits for the messages in progress and their deletes.
+     * @param soft - Lets the open receive request end and waits for its messages. Otherwise it is aborted, and SQS can
+     * still deliver messages into it: they stay hidden until their visibility timeout ends.
+     * @param timeout - The longest time in ms to wait for the receive request and the messages. No limit by default.
+     * @returns false when the timeout passed first.
+     */
     public async stop(soft?: boolean, timeout?: number): Promise<boolean> {
         if (!soft && this._activeReq) {
             this._activeReq.abort();
         }
         this._running = this._paused = false;
-        if (!this._inFlight) {
-            await this._drainDeleteQueue();
-            return true;
-        }
-        let resolved = false;
-        let timer: any;
-        const result = await new Promise<boolean>((resolve) => {
-            this.on('drained',() => {
-                if (!resolved) {
-                    resolved = true;
-                    if (timer) {
-                        clearTimeout(timer);
-                        timer = undefined;
-                    }
-                    resolve(true);
-                }
-            });
-            timer = timeout ? setTimeout(() => {
-                resolved = true;
-                resolve(false);
-            }, timeout) : undefined;
-        });
+        const idle = this._waitForIdle(soft ? this._lastPoll : undefined);
+        const result = await this._endsInTime(idle, timeout);
         await this._drainDeleteQueue();
         return result;
     }
@@ -359,6 +349,32 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
             this._delTimer = undefined;
         }
         await this._deleteXMessages();
+        // A full batch leaves the queue before its request ends.
+        await Promise.all(this._activeDeletes);
+    }
+
+    private async _waitForIdle(openPoll?: Promise<void>): Promise<void> {
+        // It rejects when the poll fails and no 'error' listener exists. The deletes must still be sent then.
+        await Promise.allSettled([openPoll]);
+        if (this._inFlight) {
+            await new Promise<void>((resolve) => {
+                this.once('drained', () => resolve());
+            });
+        }
+    }
+
+    private async _endsInTime(work: Promise<void>, timeout?: number): Promise<boolean> {
+        if (!timeout) {
+            await work;
+            return true;
+        }
+        let timer: NodeJS.Timeout | undefined;
+        const timedOut = new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), timeout);
+        });
+        const result = await Promise.race([work.then(() => true), timedOut]);
+        clearTimeout(timer);
+        return result;
     }
 
     private _initS3() {
@@ -391,7 +407,7 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
         if (batch.length === 0) {
             return;
         }
-        return this.getQueueUrl().then((queueUrl) => {
+        const request = this.getQueueUrl().then((queueUrl) => {
             return this.sqs.deleteMessageBatch({
                 QueueUrl: queueUrl,
                 Entries: batch.map((item) => {
@@ -405,6 +421,12 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
             .catch((err: Error) => {
                 this.emit('error', err);
             });
+        this._activeDeletes.add(request);
+        try {
+            await request;
+        } finally {
+            this._activeDeletes.delete(request);
+        }
     }
 
     private _emitMessages(messages: SQSMessage[]): void {
@@ -447,7 +469,7 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
         });
         const controller = new AbortController();
         this._activeReq = controller;
-        this.sqs.receiveMessage(params, {
+        this._lastPoll = this.sqs.receiveMessage(params, {
             abortSignal: controller.signal,
         }).then(this._handleGetBatchResult(queueUrl)).catch((err: SQSServiceException) => {
             this._activeReq = undefined;
