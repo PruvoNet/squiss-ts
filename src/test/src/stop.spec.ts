@@ -1,7 +1,10 @@
 import * as chai from 'chai';
 // @ts-ignore
 import * as sinon from 'sinon';
-import {DeleteMessageBatchRequest, DeleteMessageBatchResult, Message as SQSMessage, SQS} from '@aws-sdk/client-sqs';
+import {
+  DeleteMessageBatchRequest, DeleteMessageBatchResult, Message as SQSMessage, ReceiveMessageRequest, SQS
+} from '@aws-sdk/client-sqs';
+import {HttpHandlerOptions} from '@aws-sdk/types';
 import {ISquissOptions, Message, Squiss} from '../../';
 import {SQSStub} from '../stubs/SQSStub';
 
@@ -9,8 +12,9 @@ const should = chai.should();
 const POLL_RETRY_MS = 50;
 
 interface IOpenPoll {
-  answer: (count: number) => void;
+  answer: (count: number, body?: string) => void;
   fail: (name?: string) => void;
+  signal: HttpHandlerOptions['abortSignal'];
 }
 
 interface IRelease {
@@ -30,12 +34,15 @@ class ManualSQSStub extends SQSStub {
     this.allowDeletes = resolve;
   });
 
-  public receiveMessage(): Promise<{Messages?: SQSMessage[]}> {
+  public receiveMessage(
+    _params: ReceiveMessageRequest, {abortSignal}: HttpHandlerOptions,
+  ): Promise<{Messages?: SQSMessage[]}> {
     return new Promise((resolve, reject) => {
       this.polls.push({
-        answer: (count) => {
+        signal: abortSignal,
+        answer: (count, body = '{}') => {
           const Messages = Array.from({length: count}, (_, i) => {
-            return {MessageId: `id_${i}`, ReceiptHandle: `${i}`, Body: '{}'};
+            return {MessageId: `id_${i}`, ReceiptHandle: `${i}`, Body: body};
           });
           resolve(count ? {Messages} : {});
         },
@@ -297,6 +304,190 @@ describe('stop', () => {
     (await stopping).should.eq(true);
   });
 
+  [undefined, 60000].forEach((timeout) => {
+    it(`sends a failed delete that is tried again during the wait, timeout ${timeout}`, async () => {
+      await start({maxInFlight: 2});
+      sqs.deleteResult = 'fail';
+      sqs.allowDeletes();
+      sqs.polls[0].answer(2);
+      await clock.tickAsync(0);
+      const stopping = inst.stop(false, timeout);
+      const settled = track(stopping);
+      messages[1].release();
+      await messages[0].del();
+      sqs.deleteResult = 'succeed';
+      messages[0].del();
+      await clock.tickAsync(0);
+      settled.should.not.be.called();
+
+      sqs.releases[0].succeed();
+      (await stopping).should.eq(true);
+      sqs.deletedIds.should.deep.eq(['id_0']);
+    });
+  });
+
+  [undefined, 60000].forEach((timeout) => {
+    it(`sends a failed last delete that is tried again, timeout ${timeout}`, async () => {
+      await start({maxInFlight: 1});
+      sqs.deleteResult = 'fail';
+      sqs.allowDeletes();
+      sqs.polls[0].answer(1);
+      await clock.tickAsync(0);
+      const stopping = inst.stop(false, timeout);
+      await messages[0].del();
+      sqs.deleteResult = 'succeed';
+      messages[0].del();
+
+      (await stopping).should.eq(true);
+      sqs.deletedIds.should.deep.eq(['id_0']);
+      clock.countTimers().should.eq(0);
+    });
+  });
+
+  it('resolves with false at the timeout when a handler tries a failing release again and again', async () => {
+    await start({maxInFlight: 1});
+    sqs.polls[0].answer(1);
+    await clock.tickAsync(0);
+    const stopping = inst.stop(false, 50);
+    const settled = track(stopping);
+    for (let i = 0; i < 5; i++) {
+      const attempt = messages[0].release();
+      await clock.tickAsync(9);
+      sqs.releases[i].fail();
+      await attempt;
+    }
+    messages[0].release();
+    await clock.tickAsync(4);
+    settled.should.not.be.called();
+
+    await clock.tickAsync(1);
+    settled.should.be.calledOnceWith(false);
+  });
+
+  it('resolves with false at the timeout when a handler tries a failing last delete again and again', async () => {
+    await start({maxInFlight: 1});
+    sqs.deleteResult = 'fail';
+    sqs.allowDeletes();
+    const deleteBatch = sqs.deleteMessageBatch.bind(sqs);
+    sinon.stub(sqs, 'deleteMessageBatch').callsFake(async (params: DeleteMessageBatchRequest) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return deleteBatch(params);
+    });
+    inst.on('delError', ({message}) => {
+      inst.deleteMessage(message).catch(() => undefined);
+    });
+    sqs.polls[0].answer(1);
+    await clock.tickAsync(0);
+    const settled = track(inst.stop(false, 45));
+    inst.deleteMessage(messages[0]).catch(() => undefined);
+    await clock.tickAsync(44);
+    settled.should.not.be.called();
+
+    // The delete that is open at the timeout still ends.
+    await clock.tickAsync(6);
+    settled.should.be.calledOnceWith(false);
+    sqs.deleteRequests.should.eq(5);
+  });
+
+  it('a timeout of 0 means no limit', async () => {
+    await start();
+    const stopping = inst.stop(true, 0);
+    const settled = track(stopping);
+    await clock.tickAsync(3600000);
+    settled.should.not.be.called();
+
+    sqs.polls[0].answer(0);
+    (await stopping).should.eq(true);
+  });
+
+  it('a hard stop ends a soft stop that waits for the open poll', async () => {
+    await start();
+    const aborted = sinon.spy();
+    inst.on('aborted', aborted);
+    const soft = inst.stop(true);
+    const settled = track(soft);
+    (await inst.stop()).should.eq(true);
+    settled.should.not.be.called();
+
+    sqs.polls[0].signal?.aborted.should.eq(true);
+    sqs.polls[0].fail('AbortError');
+    (await soft).should.eq(true);
+    aborted.should.be.calledOnce();
+  });
+
+  it('soft: two calls wait for the same poll and messages', async () => {
+    await start();
+    const stopping = [inst.stop(true), inst.stop(true)];
+    const settled = stopping.map(track);
+    sqs.polls[0].answer(1);
+    await clock.tickAsync(0);
+    settled.forEach((spy) => {
+      spy.should.not.be.called();
+    });
+
+    messages[0].keep();
+    (await Promise.all(stopping)).should.deep.eq([true, true]);
+  });
+
+  it('soft: waits for the release of a message that cannot be parsed', async () => {
+    await start({bodyFormat: 'json'});
+    const stopping = inst.stop(true);
+    const settled = track(stopping);
+    sqs.polls[0].answer(1, 'not json');
+    await clock.tickAsync(0);
+    messages.length.should.eq(0);
+    sqs.releases.length.should.eq(1);
+    settled.should.not.be.called();
+
+    sqs.releases[0].succeed();
+    (await stopping).should.eq(true);
+  });
+
+  [true, false].forEach((soft) => {
+    it(`${soft ? 'soft' : 'hard'}: starts no poll when start() is not finished yet`, async () => {
+      sqs = new ManualSQSStub();
+      inst = new Squiss({queueUrl: 'foo', SQS: sqs as any as SQS});
+      const starting = inst.start();
+      (await inst.stop(soft)).should.eq(true);
+      await starting;
+      await clock.tickAsync(POLL_RETRY_MS);
+      sqs.polls.length.should.eq(0);
+    });
+
+    it(`${soft ? 'soft' : 'hard'}: works normally after a restart`, async () => {
+      await start();
+      sqs.allowDeletes();
+      const firstStop = inst.stop(soft);
+      if (soft) {
+        sqs.polls[0].answer(0);
+      } else {
+        sqs.polls[0].fail('AbortError');
+      }
+      (await firstStop).should.eq(true);
+      await inst.start();
+      sqs.polls.length.should.eq(2);
+
+      sqs.polls[1].answer(2);
+      await clock.tickAsync(0);
+      messages.length.should.eq(2);
+      sqs.polls.length.should.eq(3);
+      deleteAll();
+      const secondStop = inst.stop(true);
+      sqs.polls[2].answer(0);
+      (await secondStop).should.eq(true);
+      sqs.deletedIds.should.deep.eq(['id_0', 'id_1']);
+    });
+  });
+
+  it('soft: starts no poll when the poll interval passes after the stop', async () => {
+    await start({idlePollIntervalMs: 100});
+    sqs.polls[0].answer(0);
+    await clock.tickAsync(50);
+    (await inst.stop(true)).should.eq(true);
+    await clock.tickAsync(100);
+    sqs.polls.length.should.eq(1);
+  });
+
   it('leaves no timer behind when the last delete rejects', async () => {
     await start({maxInFlight: 1});
     sqs.deleteResult = 'reject';
@@ -329,6 +520,7 @@ describe('stop', () => {
 
   [
     {ending: 'fails', end: (poll: IOpenPoll) => poll.fail('AbortError')},
+    {ending: 'fails with another error', end: (poll: IOpenPoll) => poll.fail()},
     {ending: 'still gets an answer', end: (poll: IOpenPoll) => poll.answer(0)},
   ].forEach(({ending, end}) => {
     it(`hard: start() polls again, also when the aborted poll ${ending} later`, async () => {
@@ -338,7 +530,7 @@ describe('stop', () => {
       sqs.polls.length.should.eq(2);
 
       end(sqs.polls[0]);
-      await clock.tickAsync(0);
+      await clock.tickAsync(POLL_RETRY_MS);
       // The second poll is still open, so a restart must not add a third one.
       const stopping = inst.stop(true);
       await inst.start();

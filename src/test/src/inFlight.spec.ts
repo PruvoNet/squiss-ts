@@ -2,7 +2,7 @@ import * as chai from 'chai';
 // @ts-ignore
 import * as sinon from 'sinon';
 import {
-  DeleteMessageBatchRequest, DeleteMessageBatchResult, Message as SQSMessage, SQS
+  DeleteMessageBatchRequest, DeleteMessageBatchResult, Message as SQSMessage, ReceiveMessageRequest, SQS
 } from '@aws-sdk/client-sqs';
 import {Message, Squiss} from '../../';
 import {SQSStub} from '../stubs/SQSStub';
@@ -12,17 +12,20 @@ chai.should();
 // The first poll brings `count` messages, the later polls stay open. Deletes and releases fail until `healthy` is set.
 class FailingSQSStub extends SQSStub {
   public healthy = false;
-  private _polled = false;
+  public requestedCounts: (number | undefined)[] = [];
+  public endOpenPoll: () => void = () => undefined;
 
   constructor(private readonly _count: number) {
     super();
   }
 
-  public receiveMessage(): Promise<{Messages?: SQSMessage[]}> {
-    if (this._polled) {
-      return new Promise(() => undefined);
+  public receiveMessage(params: ReceiveMessageRequest): Promise<{Messages?: SQSMessage[]}> {
+    this.requestedCounts.push(params.MaxNumberOfMessages);
+    if (this.requestedCounts.length > 1) {
+      return new Promise((resolve) => {
+        this.endOpenPoll = () => resolve({});
+      });
     }
-    this._polled = true;
     const Messages = Array.from({length: this._count}, (_, i) => {
       return {MessageId: `id_${i}`, ReceiptHandle: `${i}`, Body: '{}'};
     });
@@ -73,11 +76,14 @@ describe('inFlight', () => {
 
   const del = (msg: Message) => msg.del();
   const release = (msg: Message) => msg.release();
+  const keep = async (msg: Message) => msg.keep();
   [
     {name: 'a delete after a failed delete', first: del, retry: del},
     {name: 'a release after a failed delete', first: del, retry: release},
     {name: 'a delete after a failed release', first: release, retry: del},
     {name: 'a release after a failed release', first: release, retry: release},
+    {name: 'a keep after a failed delete', first: del, retry: keep},
+    {name: 'a keep after a failed release', first: release, retry: keep},
   ].forEach(({name, first, retry}) => {
     it(`counts a message once: ${name}`, async () => {
       const handled = sinon.spy();
@@ -107,6 +113,23 @@ describe('inFlight', () => {
       drained.should.be.calledOnce();
       (await inst.stop()).should.eq(true);
     });
+  });
+
+  it('counts a message once when it is kept and then deleted through squiss', async () => {
+    sqs.healthy = true;
+    messages[0].keep();
+    await inst.deleteMessage(messages[0]);
+    inst.inFlight.should.eq(2);
+  });
+
+  it('never asks for more messages than the free slots after a retry', async () => {
+    await messages[0].del();
+    sqs.healthy = true;
+    await messages[0].del();
+    sqs.endOpenPoll();
+    await clock.tickAsync(0);
+    // Two messages are still open, so one of the three slots is free.
+    sqs.requestedCounts.should.deep.eq([3, 1, 1]);
   });
 
   it('does not emit drained again when the last message is retried', async () => {

@@ -334,7 +334,7 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
      * @param soft - Lets the open receive request end and waits for its messages. Otherwise it is aborted, and SQS can
      * still deliver messages into it: they stay hidden until their visibility timeout ends.
      * @param timeout - The longest time in ms to wait for the receive request, the messages, and the deletes and
-     * releases that are already sent. No limit by default. It does not limit the queued deletes that stop() sends last.
+     * releases that are sent. No limit by default. It does not limit the queued deletes that stop() sends last.
      * @returns false when the timeout passed first. An open receive request can then still bring messages.
      */
     public async stop(soft?: boolean, timeout?: number): Promise<boolean> {
@@ -352,11 +352,14 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
         try {
             const idleInTime = await endsInTime(this._waitForIdle(soft ? this._lastPoll : undefined));
             await this._drainDeleteQueue();
-            // Full delete batches and releases do not go through the delete queue. A handler can send a new one during
-            // the wait, for example when it tries a failed release again, so check again after each wait.
+            // Full delete batches and releases do not go through the delete queue. A handler can add new requests during
+            // the wait, for example when it tries a failed delete or release again, so check again after each wait.
             let sentInTime = true;
-            while (sentInTime && this._activeRequests.size) {
+            while (sentInTime && (this._activeRequests.size || this._delQueue.size)) {
                 sentInTime = await endsInTime(Promise.all(this._activeRequests));
+                if (sentInTime) {
+                    await this._drainDeleteQueue();
+                }
             }
             return idleInTime && sentInTime;
         } finally {

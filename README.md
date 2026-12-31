@@ -90,11 +90,12 @@ Bonus: Squiss will also automatically handle the message attributes formatting a
 | `squiss.stop()` | Is aborted. SQS can still deliver messages into it: no process gets them, and they stay hidden until their visibility timeout ends. |
 | `squiss.stop(true)` | Is left to end. Squiss then waits for the messages it brought. Use it for a graceful shutdown. |
 
-- A soft stop can take up to `receiveWaitTimeSecs` (20 seconds by default) longer, or more if the AWS SDK retries the request.
-- `timeout` is the longest time in milliseconds to wait for the open request, the messages in progress, and the deletes and releases that are already sent. `stop` returns `false` when it passes first. It does not limit the queued deletes that `stop` sends last.
+- A soft stop can take up to `receiveWaitTimeSecs` (20 seconds by default) longer, or more if the AWS SDK retries the request. To limit it, pass a `timeout` or lower `receiveWaitTimeSecs`.
+- `timeout` is the longest time in milliseconds to wait for the open request, the messages in progress, and the deletes and releases that are sent. `stop` returns `false` when it passes first. It does not limit the queued deletes that `stop` sends last.
 - `false` can mean that only the receive request was still open, with no message in progress. A soft stop does not abort that request, so it can still bring messages after `stop` returns `false`.
 - `false` can also mean that a delete or release had no answer yet. If the process exits then, SQS can deliver that message again.
-- Without a `timeout`, `stop` waits until every message is handled and the deletes and releases sent by then have ended.
+- Without a `timeout`, `stop` waits until every message is handled and the deletes and releases that are sent, also during the wait, have ended.
+- Pass a `timeout` when a handler tries failed requests again: if the request always fails, `stop` does not end without one.
 
 ```typescript
 process.once('SIGTERM', async () => {
