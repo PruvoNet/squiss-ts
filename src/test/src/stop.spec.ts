@@ -292,6 +292,13 @@ describe('stop', () => {
       await start({maxInFlight: 2});
       sqs.polls[0].answer(2);
       await clock.tickAsync(0);
+      const released = sinon.spy();
+      inst.on('released', released);
+      const msgReleased = messages.map((msg) => {
+        const spy = sinon.spy();
+        msg.on('released', spy);
+        return spy;
+      });
       const stopping = inst.stop(soft);
       const settled = track(stopping);
       messages.forEach((msg) => {
@@ -305,6 +312,9 @@ describe('stop', () => {
 
       sqs.releases[1].succeed();
       (await stopping).should.eq(true);
+      released.should.be.calledOnceWithExactly(messages[1]);
+      msgReleased[0].should.not.be.called();
+      msgReleased[1].should.be.calledOnce();
     });
   });
 });
