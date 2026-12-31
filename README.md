@@ -109,6 +109,7 @@ process.once('SIGTERM', async () => {
 - `stop(false, timeout)` and `stop(true, timeout)`: the `timeout` now also covers the deletes and releases that are already sent. Both can now return `false` where version 5 returned `true`.
 - `stop()` and `stop(true)` now also wait for delete and release requests that are already sent.
 - `start()` right after `stop()` now polls again. Before, Squiss could stay idle.
+- `inFlight` now counts a message only once when you try a failed delete or release again. Before, `stop()` could return too early or never.
 
 ## Versions
 Squiss supports Node 6 LTS and higher.

@@ -274,6 +274,29 @@ describe('stop', () => {
     });
   });
 
+  it('waits for a request that is sent while it waits for another one', async () => {
+    await start({maxInFlight: 2});
+    sqs.polls[0].answer(2);
+    await clock.tickAsync(0);
+    const stopping = inst.stop();
+    const settled = track(stopping);
+    const firstTry = messages[0].release();
+    messages[1].release();
+    await clock.tickAsync(0);
+    sqs.releases[0].fail();
+    await firstTry;
+    messages[0].release();
+    await clock.tickAsync(0);
+    sqs.releases.length.should.eq(3);
+
+    sqs.releases[1].succeed();
+    await clock.tickAsync(0);
+    settled.should.not.be.called();
+
+    sqs.releases[2].succeed();
+    (await stopping).should.eq(true);
+  });
+
   it('leaves no timer behind when the last delete rejects', async () => {
     await start({maxInFlight: 1});
     sqs.deleteResult = 'reject';
