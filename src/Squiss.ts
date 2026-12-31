@@ -249,16 +249,16 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
     }
 
     public releaseMessage(msg: Message): Promise<void> {
-        const request = this.changeMessageVisibility(msg, 0)
-            .then((res) => {
-                msg.emit('released');
-                this.emit('released', msg);
-                return res;
-            });
+        const request = this.changeMessageVisibility(msg, 0);
         // Before handledMessage(): it can emit 'drained', and stop() must find the request then.
         this._trackRequest(request);
         this.handledMessage(msg);
-        return request;
+        // A new promise, so a failure that the caller does not handle is still reported.
+        return request.then((res) => {
+            msg.emit('released');
+            this.emit('released', msg);
+            return res;
+        });
     }
 
     public purgeQueue(): Promise<void> {

@@ -234,10 +234,36 @@ describe('stop', () => {
       end(sqs.polls[0]);
       await clock.tickAsync(0);
       // The second poll is still open, so a restart must not add a third one.
-      inst.stop(true);
+      const stopping = inst.stop(true);
       await inst.start();
       sqs.polls.length.should.eq(2);
+
+      await inst.stop();
+      sqs.polls[1].fail('AbortError');
+      (await stopping).should.eq(true);
     });
+  });
+
+  it('does not hide a failed release that the caller does not handle', async () => {
+    await start({maxInFlight: 1});
+    sqs.polls[0].answer(1);
+    await clock.tickAsync(0);
+    clock.restore();
+    // Mocha fails a test on an unhandled rejection, so replace its listeners here.
+    const listeners = process.listeners('unhandledRejection');
+    process.removeAllListeners('unhandledRejection');
+    const unhandled = sinon.spy();
+    process.on('unhandledRejection', unhandled);
+    try {
+      inst.releaseMessage(messages[0]);
+      await new Promise((resolve) => setImmediate(resolve));
+      sqs.releases[0].fail();
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.removeAllListeners('unhandledRejection');
+      listeners.forEach((listener) => process.on('unhandledRejection', listener));
+    }
+    unhandled.should.be.calledOnce();
   });
 
   it('hard: does not wait for the open poll', async () => {
