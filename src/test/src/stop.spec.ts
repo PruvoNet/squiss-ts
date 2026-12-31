@@ -24,6 +24,7 @@ class ManualSQSStub extends SQSStub {
   public deletedIds: string[] = [];
   public deleteRequests = 0;
   public releases: IRelease[] = [];
+  public deleteResult: 'succeed' | 'fail' | 'reject' = 'succeed';
   public allowDeletes: () => void = () => undefined;
   private _deletesAllowed = new Promise<void>((resolve) => {
     this.allowDeletes = resolve;
@@ -53,6 +54,12 @@ class ManualSQSStub extends SQSStub {
     this.deleteRequests++;
     await this._deletesAllowed;
     const ids = (params.Entries ?? []).map((entry) => entry.Id).filter((id): id is string => id !== undefined);
+    if (this.deleteResult === 'reject') {
+      throw new Error('delete failed');
+    }
+    if (this.deleteResult === 'fail') {
+      return {Successful: [], Failed: ids.map((Id) => ({Id, SenderFault: true, Code: '500'}))};
+    }
     this.deletedIds.push(...ids);
     return {Successful: ids.map((Id) => ({Id})), Failed: []};
   }
@@ -244,6 +251,44 @@ describe('stop', () => {
     sqs.allowDeletes();
     (await stopping).should.eq(true);
     sqs.deletedIds.should.deep.eq(['id_0', 'id_1']);
+  });
+
+  [undefined, 60000].forEach((timeout) => {
+    it(`waits for a release that follows a failed last delete, timeout ${timeout}`, async () => {
+      await start({maxInFlight: 1});
+      sqs.deleteResult = 'fail';
+      sqs.allowDeletes();
+      sqs.polls[0].answer(1);
+      await clock.tickAsync(0);
+      const stopping = inst.stop(false, timeout);
+      const settled = track(stopping);
+      await messages[0].del();
+      messages[0].isHandled().should.eq(false);
+      messages[0].release();
+      await clock.tickAsync(0);
+      sqs.releases.length.should.eq(1);
+      settled.should.not.be.called();
+
+      sqs.releases[0].succeed();
+      (await stopping).should.eq(true);
+    });
+  });
+
+  it('leaves no timer behind when the last delete rejects', async () => {
+    await start({maxInFlight: 1});
+    sqs.deleteResult = 'reject';
+    sqs.allowDeletes();
+    sqs.polls[0].answer(1);
+    await clock.tickAsync(0);
+    // Without an 'error' listener, a failed delete request makes stop() reject.
+    inst.removeAllListeners('error');
+    const failed = sinon.spy();
+    const stopping = inst.stop(true, 60000).catch(failed);
+    deleteAll();
+    await stopping;
+
+    failed.should.be.calledOnce();
+    clock.countTimers().should.eq(0);
   });
 
   it('soft: still sends the queued deletes when the timeout passes', async () => {

@@ -105,7 +105,8 @@ process.once('SIGTERM', async () => {
 
 ## Upgrading to version 6
 - **Breaking:** `stop(true)` now waits for the open receive request and its messages. Before, it did not wait for the request. Make sure that your shutdown time limit allows for it, or pass a `timeout`.
-- `stop(true, timeout)`: the `timeout` now also covers the open receive request and the requests that are already sent.
+- `stop(true, timeout)`: the `timeout` now also covers the open receive request.
+- `stop(false, timeout)` and `stop(true, timeout)`: the `timeout` now also covers the deletes and releases that are already sent. Both can now return `false` where version 5 returned `true`.
 - `stop()` and `stop(true)` now also wait for delete and release requests that are already sent.
 - `start()` right after `stop()` now polls again. Before, Squiss could stay idle.
 

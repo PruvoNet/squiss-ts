@@ -344,10 +344,11 @@ export class Squiss extends (EventEmitter as new() => SquissEmitter) {
         const endsInTime = (work: Promise<unknown>) => Promise.race([work.then(() => true), timedOut]);
         try {
             const idleInTime = await endsInTime(this._waitForIdle(soft ? this._lastPoll : undefined));
-            // Taken before the last deletes are sent, because the timeout does not limit those.
-            const sentInTime = endsInTime(Promise.all(this._activeRequests));
             await this._drainDeleteQueue();
-            return await sentInTime && idleInTime;
+            // Full delete batches and releases do not go through the delete queue. The size check matters when the last
+            // deletes, which have no limit, outlast the timeout: then nothing is left to wait for.
+            const sentInTime = !this._activeRequests.size || await endsInTime(Promise.all(this._activeRequests));
+            return idleInTime && sentInTime;
         } finally {
             clearTimeout(timer);
         }
