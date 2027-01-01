@@ -519,12 +519,15 @@ It does not limit the queued deletes that `stop` sends last. Without a `timeout`
 
 The returned Promise resolves with:
 
-- `true` when all of these have ended. It does not mean that every request succeeded. A failed delete emits 
+- `true` when the wait ended in time. It does not mean that every request succeeded. A failed delete emits 
 [error](#error-lt-error-gt) or [delError](#delerror-lt-message-message-error-batchresulterrorentry-gt). 
-After a failed `message.release()`, `message.isHandled()` is `false`.
+After a failed `message.release()`, `message.isHandled()` is `false`. After a hard stop, the aborted request can still be closing.
 - `false` when the `timeout` passed first. This can mean that only the request for new messages was still open, with no message in progress. 
 A soft stop does not abort that request, so it can still bring messages afterward.
 It can also mean that a delete or release had no answer yet. If the process exits then, SQS can deliver that message again.
+
+Wait for `stop` to resolve before you call `start`, if its result matters. After a `start`, `stop` can also wait for new messages, 
+and it no longer waits for the deletes and releases that are sent.
 
 `stop` also waits for a failed delete or release that a handler tries again, if the handler does so at once. 
 Pass a `timeout` in that case: if the request always fails, `stop` does not end without one.
