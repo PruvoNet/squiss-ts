@@ -96,7 +96,7 @@ Bonus: Squiss will also automatically handle the message attributes formatting a
 - `false` can also mean that a delete or release had no answer yet. If the process exits then, SQS can deliver that message again.
 - `true` means that the wait ended in time, not that every request succeeded. After a hard stop, the aborted receive request can still be closing. A failed delete emits `error` or `delError`. After a failed `message.release()`, `message.isHandled()` is `false`.
 - Without a `timeout`, `stop` waits until every message is handled and the deletes and releases that are sent, also during the wait, have ended.
-- Wait for `stop` to resolve before you call `start`, if its result matters. After a `start`, `stop` can also wait for new messages, and it no longer waits for the deletes and releases that are sent.
+- Wait for `stop` to resolve before you call `start`, if its result matters. After a `start`, `stop` can also wait for new messages, and it can resolve before the deletes and releases that are sent have ended.
 - `stop` also waits for a failed delete or release that a handler tries again, if the handler does so at once. It does not wait for a later try, for example after a delay.
 - Pass a `timeout` when a handler tries failed requests again: if the request always fails, `stop` does not end without one.
 
