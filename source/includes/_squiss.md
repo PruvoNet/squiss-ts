@@ -527,7 +527,7 @@ A soft stop does not abort that request, so it can still bring messages afterwar
 It can also mean that a delete or release had no answer yet. If the process exits then, SQS can deliver that message again.
 
 Wait for `stop` to resolve before you call `start`, if its result matters. After a `start`, `stop` can also wait for new messages, 
-and it no longer waits for the deletes and releases that are sent.
+and it can resolve before the deletes and releases that are sent have ended.
 
 `stop` also waits for a failed delete or release that a handler tries again, if the handler does so at once. 
 Pass a `timeout` in that case: if the request always fails, `stop` does not end without one.
