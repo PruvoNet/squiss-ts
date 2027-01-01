@@ -82,6 +82,39 @@ Squiss can also handle renewing the visibility timeout for your messages until y
 (set up by you) has passed (see [autoExtendTimeout](https://squiss-ts.pruvo.com/#squiss-class-constructor-options-auto-extend-options-autoextendtimeout)).  
 Bonus: Squiss will also automatically handle the message attributes formatting and parsing when receiving and sending messages. 
 
+## Stopping
+`stop(soft?: boolean, timeout?: number): Promise<boolean>` stops polling, then waits for the messages in progress and their deletes and releases.
+
+| Call | Open receive request |
+|---|---|
+| `squiss.stop()` | Is aborted. SQS can still deliver messages into it: no process gets them, and they stay hidden until their visibility timeout ends. |
+| `squiss.stop(true)` | Is left to end. Squiss then waits for the messages it brought. Use it for a graceful shutdown. |
+
+- A soft stop can take up to `receiveWaitTimeSecs` (20 seconds by default) longer, or more if the AWS SDK retries the request. To limit it, pass a `timeout` or lower `receiveWaitTimeSecs`.
+- `timeout` is the longest time in milliseconds to wait for the open request, the messages in progress, and the deletes and releases that are sent. `stop` returns `false` when it passes first. It does not limit the queued deletes that `stop` sends last.
+- `false` can mean that only the receive request was still open, with no message in progress. A soft stop does not abort that request, so it can still bring messages after `stop` returns `false`.
+- `false` can also mean that a delete or release had no answer yet. If the process exits then, SQS can deliver that message again.
+- `true` means that the wait ended in time, not that every request succeeded. After a hard stop, the aborted receive request can still be closing. A failed delete emits `error` or `delError`. After a failed `message.release()`, `message.isHandled()` is `false`.
+- Without a `timeout`, `stop` waits until every message is handled and the deletes and releases that are sent, also during the wait, have ended.
+- Wait for `stop` to resolve before you call `start`, if its result matters. After a `start`, `stop` can also wait for new messages, and it can resolve before the deletes and releases that are sent have ended.
+- `stop` also waits for a failed delete or release that a handler tries again, if the handler does so at once. It does not wait for a later try, for example after a delay.
+- Pass a `timeout` when a handler tries failed requests again: if the request always fails, `stop` does not end without one.
+
+```typescript
+process.once('SIGTERM', async () => {
+  const drained = await squiss.stop(true, 60000);
+  process.exit(drained ? 0 : 1);
+});
+```
+
+## Upgrading to version 6
+- **Breaking:** `stop(true)` now waits for the open receive request and its messages. Before, it did not wait for the request. Make sure that your shutdown time limit allows for it, or pass a `timeout`.
+- `stop(true, timeout)`: the `timeout` now also covers the open receive request.
+- `stop(false, timeout)` and `stop(true, timeout)`: the `timeout` now also covers the deletes and releases that are already sent. Both can now return `false` where version 5 returned `true`.
+- `stop()` and `stop(true)` now also wait for delete and release requests that are already sent.
+- `start()` right after `stop()` now polls again. Before, Squiss could stay idle.
+- `inFlight` now counts a message only once when you try a failed delete or release again. Before, `stop()` could return too early or never.
+
 ## Versions
 Squiss supports Node 6 LTS and higher.
 
