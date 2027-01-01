@@ -419,9 +419,10 @@ describe('stop', () => {
         sqs.deleteResult = 'succeed';
         await callThrough(layers, () => messages[0].del());
       };
-      handler();
+      const handling = handler();
 
       (await finish(stopping)).should.eq(true);
+      await handling;
       sqs.deletedIds.should.deep.eq(['id_0']);
     });
 
@@ -434,7 +435,7 @@ describe('stop', () => {
         await callThrough(layers, () => messages[0].release());
         await callThrough(layers, () => messages[0].release());
       };
-      handler();
+      const handling = handler();
       await runImmediates();
       sqs.releases[0].fail();
       await runImmediates();
@@ -444,6 +445,7 @@ describe('stop', () => {
       sqs.releases[1].succeed();
       await runImmediates();
       settled.should.be.calledOnceWith(true);
+      await handling;
     });
   });
 
@@ -489,7 +491,9 @@ describe('stop', () => {
     sqs.deletedIds[0].should.eq('id_0');
     sqs.deleteRequests.should.eq(1 + (sqs.deletedIds.length - 1) / 5);
 
-    inst.stop();
+    const stopping = inst.stop();
+    await clock.tickAsync(100);
+    await stopping;
   });
 
   it('leaves no drained listener behind', async () => {

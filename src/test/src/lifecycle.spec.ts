@@ -148,7 +148,7 @@ describe('lifecycle', () => {
       id_2: ['message', 'handled'],
     });
     drained.should.be.calledOnce();
-    inst.stop();
+    (await inst.stop()).should.eq(true);
   });
 
   // Each run is a different mix of batch size, handler speed, failures, retries and moment of the stop.
@@ -186,13 +186,16 @@ describe('lifecycle', () => {
       await clock.tickAsync(random(120));
 
       const stopped = sinon.spy();
-      inst.stop(soft).then((result) => stopped({
-        result, inFlight: inst.inFlight, openRequests: queue.openRequests, seen: seen.length,
-      }));
+      const stop = async () => {
+        const result = await inst.stop(soft);
+        stopped({result, inFlight: inst.inFlight, openRequests: queue.openRequests, seen: seen.length});
+      };
+      const stopping = stop();
       const pollsAtStop = queue.polls;
       await clock.tickAsync(5000);
 
       stopped.should.be.calledOnceWithExactly({result: true, inFlight: 0, openRequests: 0, seen: queue.received});
+      await stopping;
       wrongCounts.should.deep.eq([]);
       finished.size.should.eq(queue.received);
       queue.polls.should.eq(pollsAtStop);

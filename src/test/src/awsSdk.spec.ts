@@ -1,11 +1,10 @@
 import {createHash} from 'crypto';
 import {createServer, IncomingMessage, Server, ServerResponse} from 'http';
-import {AddressInfo} from 'net';
 import * as chai from 'chai';
 import {SQS} from '@aws-sdk/client-sqs';
 import {Message, Squiss} from '../../';
 
-chai.should();
+const should = chai.should();
 
 const BODY = '{}';
 const BODY_MD5 = createHash('md5').update(BODY).digest('hex');
@@ -18,15 +17,16 @@ const readJson = async (req: IncomingMessage) => {
   return JSON.parse(Buffer.concat(chunks).toString());
 };
 
-// Answers the SQS calls of the real AWS SDK. The test answers the polls.
+// Receives the SQS calls of the real AWS SDK. The test decides when each call gets its answer.
 class SqsServer {
   public polls: ServerResponse[] = [];
   public closedPolls = 0;
   public deleted = 0;
   public released = 0;
-  public answerReleases = true;
   private _server: Server;
-  private _onPoll: (() => void)[] = [];
+  private _onRequest: (() => void)[] = [];
+  // One function per delete or release request that has no answer yet.
+  private _unanswered: (() => void)[] = [];
 
   constructor() {
     this._server = createServer((req, res) => {
@@ -36,7 +36,11 @@ class SqsServer {
 
   public async listen(): Promise<string> {
     await new Promise<void>((resolve) => this._server.listen(0, '127.0.0.1', resolve));
-    return `http://127.0.0.1:${(this._server.address() as AddressInfo).port}`;
+    const address = this._server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('The server has no port');
+    }
+    return `http://127.0.0.1:${address.port}`;
   }
 
   public async close(): Promise<void> {
@@ -45,9 +49,15 @@ class SqsServer {
   }
 
   public async waitForPolls(count: number): Promise<void> {
-    while (this.polls.length < count) {
-      await new Promise<void>((resolve) => this._onPoll.push(resolve));
-    }
+    await this._waitFor(() => this.polls.length >= count);
+  }
+
+  public async waitForRequests(count: number): Promise<void> {
+    await this._waitFor(() => this._unanswered.length >= count);
+  }
+
+  public answerRequests() {
+    this._unanswered.splice(0).forEach((answer) => answer());
   }
 
   public answerPoll(index: number, count: number) {
@@ -55,6 +65,12 @@ class SqsServer {
       return {MessageId: `id_${i}`, ReceiptHandle: `${i}`, Body: BODY, MD5OfBody: BODY_MD5};
     });
     this._send(this.polls[index], count ? {Messages} : {});
+  }
+
+  private async _waitFor(isDone: () => boolean): Promise<void> {
+    while (!isDone()) {
+      await new Promise<void>((resolve) => this._onRequest.push(resolve));
+    }
   }
 
   private async _handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -67,18 +83,18 @@ class SqsServer {
         }
       });
       this.polls.push(res);
-      this._onPoll.splice(0).forEach((resolve) => resolve());
-      return;
+    } else if (operation === 'DeleteMessageBatch') {
+      this._unanswered.push(() => {
+        this.deleted += params.Entries.length;
+        this._send(res, {Successful: params.Entries.map(({Id}: {Id: string}) => ({Id})), Failed: []});
+      });
+    } else {
+      this._unanswered.push(() => {
+        this.released++;
+        this._send(res, {});
+      });
     }
-    // Slow enough that a stop() that does not wait resolves first.
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    if (operation === 'DeleteMessageBatch') {
-      this.deleted += params.Entries.length;
-      this._send(res, {Successful: params.Entries.map(({Id}: {Id: string}) => ({Id})), Failed: []});
-    } else if (this.answerReleases) {
-      this.released++;
-      this._send(res, {});
-    }
+    this._onRequest.splice(0).forEach((resolve) => resolve());
   }
 
   private _send(res: ServerResponse, data: object) {
@@ -111,21 +127,32 @@ describe('stop with the real AWS SDK', () => {
     await server.close();
   });
 
+  const softStop = async (poll: number, messageCount: number, requestCount: number) => {
+    let result: boolean | undefined;
+    const stop = async () => {
+      result = await inst.stop(true);
+    };
+    const stopping = stop();
+    server.answerPoll(poll, messageCount);
+    await server.waitForRequests(requestCount);
+    should.equal(result, undefined);
+
+    server.answerRequests();
+    await stopping;
+    should.equal(result, true);
+  };
+
   [1, 9, 10].forEach((count) => {
-    it(`soft: ${count} deletes and ${count} releases arrive before stop() resolves`, async () => {
+    it(`soft: ${count} deletes and ${count} releases end before stop() resolves`, async () => {
       inst.on('message', (msg: Message) => msg.del());
-      const deleting = inst.stop(true);
-      server.answerPoll(0, count);
-      (await deleting).should.eq(true);
+      await softStop(0, count, 1);
       server.deleted.should.eq(count);
 
       inst.removeAllListeners('message');
       inst.on('message', (msg: Message) => msg.release());
       await inst.start();
       await server.waitForPolls(2);
-      const releasing = inst.stop(true);
-      server.answerPoll(1, count);
-      (await releasing).should.eq(true);
+      await softStop(1, count, count);
       server.released.should.eq(count);
       server.closedPolls.should.eq(0);
     });
@@ -147,7 +174,6 @@ describe('stop with the real AWS SDK', () => {
   });
 
   it('resolves with false when a release gets no answer before the timeout', async () => {
-    server.answerReleases = false;
     const received = new Promise((resolve) => inst.on('message', resolve));
     server.answerPoll(0, 1);
     await received;
